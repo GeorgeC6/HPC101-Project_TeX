@@ -1,0 +1,66 @@
+\section{HPCG 基础测试优化}
+
+\subsection{HPCG for ARM}
+
+\begin{frame}{优化策略}
+  \textbf{测试配置}:
+  \begin{enumerate}
+    \item 官方模板 (基准)
+    \item 问题规模调整
+    \item GCC/Clang 编译器优化
+    \item BLIS 数学库
+    \item OpenMPI 并行
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{性能对比结果}
+  \begin{table}
+    \centering
+    \caption{不同配置下的 HPCG 性能对比}
+    \footnotesize
+    \begin{tabular}{|l|c|c|c|}
+    \hline
+    \textbf{配置} & \textbf{性能(GFLOP/s)} & \textbf{内存带宽(GB/s)} & \textbf{优化效果} \\
+    \hline
+    官方模板 & 1.57 & 11.93 & 基准 \\
+    规模缩小 & 1.57 & 11.91 & 无变化 \\
+    GCC优化 & 0.79 & 6.01 & \textcolor{red!60!white}{-50\%} \\
+    Clang优化 & 0.73 & 5.52 & \textcolor{red}{-54\%} \\
+    BLIS数学库 & 0.79 & 6.02 & \textcolor{red!60!white}{-50\%} \\
+    OpenMPI并行 & 1.74 & 13.20 & \textcolor{green!60!black}{+11\%} \\
+    \hline
+    \end{tabular}
+  \end{table}
+  
+  \textbf{关键发现}:
+  \begin{itemize}
+    \item 编译器激进优化\alert{适得其反}
+    \item 只有 MPI 并行带来性能提升
+    \item HPCG 对内存带宽高度敏感
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{组件性能分析}
+  \begin{table}
+    \centering
+    \caption{HPCG 各组件详细性能对比 (GFLOP/s)}
+    \footnotesize
+    \begin{tabular}{|l|c|c|c|}
+    \hline
+    \textbf{配置} & \textbf{DDOT} & \textbf{SpMV} & \textbf{MG} \\
+    \hline
+    官方模板 & 1.34 & \textcolor{green!60!black}{1.83} & 1.54 \\
+    GCC优化 & 2.53 (+88\%) & 1.09 (-40\%) & 0.74 (-52\%) \\
+    Clang优化 & \textcolor{green!60!black}{2.81 (+109\%)} & 1.10 (-40\%) & 0.67 (-57\%) \\
+    OpenMPI & 2.08 (+55\%) & 1.68 (-8\%) & \textcolor{green!60!black}{1.78 (+16\%)} \\
+    \hline
+    \end{tabular}
+  \end{table}
+  
+  \textbf{分析}:
+  \begin{itemize}
+    \item \textbf{DDOT}: 计算密集，编译器优化有效
+    \item \textbf{SpMV/MG}: 访存密集，过度优化破坏访存模式
+    \item \textbf{MPI}: 通过并行补偿访存延迟
+  \end{itemize}
+\end{frame}

@@ -1,0 +1,856 @@
+\documentclass[a4paper,12pt,scheme=plain]{ctexart}
+\usepackage[top=25truemm,bottom=25truemm,left=25truemm,right=25truemm]{geometry}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\hypersetup{
+    hidelinks,
+    colorlinks = true,
+    linkcolor = themered,
+    urlcolor = themeblue,
+}
+\usepackage{xeCJK}
+\usepackage{indentfirst} %用于首行缩进
+\setlength{\parindent}{2em} %2em代表首行缩进两个字符
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usepackage{xparse}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\input{color.tex}
+\input{code.tex}
+\def\eqref#1{(\textcolor{themered}{\ref{#1}})}
+\newcommand{\inlinecode}[1]{\colorbox{gray!10}{\lstinline|#1|}}
+\usepackage{tcolorbox}
+\usepackage{amsmath, amsfonts}
+\usepackage{amssymb}
+\newcommand*{\dd}{\mathrm{d}}
+\numberwithin{equation}{section} %公式按节内编号
+\usepackage{setspace}
+\usepackage{enumitem}
+\usepackage{epstopdf}
+\setCJKfamilyfont{fangsongGB}{仿宋_GB2312}
+\newcommand{\fangsongGB}{\CJKfamily{fangsongGB}} %使用仿宋GB_2312字体
+
+\begin{document}
+\input{cover.tex}
+
+\tableofcontents
+\newpage
+
+\songti
+
+\section[Winograd 卷积优化]{Winograd 卷积优化\hfill\textnormal{\small \color{gray}作者：黄致毅}}
+
+本实验任务在鲲鹏 920 平台上完成。若没有特殊说明，运行时的线程数为 16。
+
+\subsection{性能分析}
+先来看没有做任何优化的原始版本的性能结果。可以看到，原本的 winograd 算法并不是总表现出良好的特性：有三分之一的参数组合对应的加速比在 0.3 左右，还有两组参数组合的性能低于 1 。除此之外，算法的加速效果也不使很理想，因为有五组的加速比的效果在 2 以下。
+
+关注加速比比较低的参数组合，可以发现这八个参数组合可以分成两类：\textbf{\heiti{低输入通道数}}(\inlinecode{C})和\textbf{\heiti{较高的输入通道数加比较小的空间尺寸}}(\inlinecode{H}, \inlinecode{W})。分成这两类的原因是在后面的优化中这两类分别表现出不同的优化结果。
+
+而关注性能优势的参数组合不难发现\textbf{\heiti{中等通道数加中等空间尺寸}}和\textbf{\heiti{中高输入通道数加低空间尺寸}}的时候效果不错。
+
+\begin{table}[h]
+    \renewcommand{\arraystretch}{1.25}
+    \centering
+    \caption{原始 Winograd 算法性能结果}
+    \begin{tabular}{|l|l|c|l|}
+    \hline
+            & \textbf{参数组合} (C, H, W, K, N)     & \textbf{加速比}  & \textbf{性能特征}       \\
+    \hline
+    Layer 0  & (3, 112, 112, 64, 64)    & 0.90 & \textcolor{red!60!white}{性能下降}   \\
+    Layer 1  & (32, 112, 112, 64, 64)   & 1.70 & 良好加速       \\
+    Layer 2  & (64, 112, 112, 64, 64)   & 1.59 & 良好加速       \\
+    Layer 3  & (64, 112, 112, 128, 64)  & 1.61 & 良好加速       \\
+    Layer 4  & (128, 112, 112, 128, 64) & 1.65 & 良好加速       \\
+    Layer 5  & (128, 50, 50, 128, 64)   & 0.30 & \textcolor{red}{严重性能下降} \\
+    Layer 6  & (256, 50, 50, 256, 64)   & 0.30 & \textcolor{red}{严重性能下降} \\
+    Layer 7  & (256, 50, 50, 512, 64)   & 0.30 & \textcolor{red}{严重性能下降} \\
+    Layer 8  & (512, 50, 50, 512, 64)   & 0.29 & \textcolor{red}{严重性能下降} \\
+    Layer 9  & (512, 16, 16, 2048, 64)  & 2.92 & \textcolor{green!60!black}{最佳性能}   \\
+    Layer 10 & (3, 100, 100, 32, 128)   & 0.82 & \textcolor{red!60!white}{性能下降}   \\
+    Layer 11 & (32, 100, 100, 64, 128)  & 1.53 & 良好加速       \\
+    Layer 12 & (64, 50, 50, 64, 128)    & 0.29 & \textcolor{red}{严重性能下降} \\
+    Layer 13 & (64, 50, 50, 128, 128)   & 0.29 & \textcolor{red}{严重性能下降} \\
+    Layer 14 & (128, 20, 26, 96, 128)   & 2.02 & 优秀加速       \\
+    Layer 15 & (96, 12, 12, 192, 128)   & 2.04 & 优秀加速       \\
+    Layer 16 & (192, 12, 12, 256, 128)  & 2.10 & 优秀加速       \\
+    Layer 17 & (192, 8, 8, 256, 128)    & 2.09 & 优秀加速       \\
+    \hline
+    \end{tabular}
+\end{table}
+
+利用 perf 进行性能分析结果，使用 \inlinecode{perf record} 指令进行数据收集，并使用 \inlinecode{perf report} 指令对数据结果进行可视化分析，报告如图 \ref{fig:perf1} 所示。
+
+\begin{figure}[h]
+\centering
+\begin{minipage}{0.48\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{figs/perf1.png}
+    \caption{原始代码的 perf 分析结果}
+    \label{fig:perf1}
+\end{minipage}\hfill
+\begin{minipage}{0.48\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{figs/屏幕截图 2025-08-21 191727.png}
+    \caption{perf annotate 汇编级分析结果}
+    \label{fig:perf_annotate}
+\end{minipage}
+\end{figure}
+
+可以看到在 winograd 代码中，耗时最长的是 \inlinecode{sgemm_parallel} 函数，这对应多个比较大的矩阵乘法，因此在函数设计的时候特意设计成并行模式，因此优化可以从这个函数入手。
+
+perf 提供了 \inlinecode{annotate} 指令使我们可以更深入函数对应的汇编代码进行跟深入的性能分析 (见图 \ref{fig:perf_annotate})。
+
+可以看到 \inlinecode{ldr} 指令的开销占比极大，这是一个加载指令，这些加载指令的总开销远超过 50\% 。我们的代码正在从非连续的内存地址加载数据。也就是说在这个内存访问瓶颈场景中，代码的大量时间都花在了从内存加载数据上。
+
+使用 \inlinecode{perf stat} 指令 perf 还能帮助我们观察代码内存的相关使用情况，图 \ref{fig:sgemm_memory_access} 是只对 \inlinecode{sgemm_parallel} 函数做优化后内存访问情况的分析。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.8\textwidth]{figs/屏幕截图 2025-08-20 203535.png}
+\caption{\inlinecode{sgemm\_parallel} 函数优化后的内存访问情况}
+\label{fig:sgemm_memory_access}
+\end{figure}
+
+从图 \ref{fig:sgemm_memory_access} 的数据中可以看出，\inlinecode{cache-misses} 和 \inlinecode{L1-dcache-load-misses} 的数量相当说明几乎所有的缓存未命中都发生在 L1 数据缓存这一块，这导致 CPU 会到速度更慢的内存区域寻找数据，从而导致一定的延迟，同时，此时缓存未命中率为 1.16\%，这在 HPC 中这算是一个比较高的数字，表示此时的内存访问模式并不是缓存友好的。
+
+\subsection{手写向量化展开}
+\label{sec:neon_vec}
+
+手写向量化展开的想法来自于这个博客\footnote{\url{https://blog.csdn.net/hsqyc/article/details/116136385}}。简单来说，既然 winograd 算法的核心将昂贵的乘法展开成廉价的加法操作，因此不如做彻底的加法展开，而且刚好用于计算的卷积核尺寸比较小，也方便我们做结果展开。
+
+最开始只是做简单的展开而没有使用向量化操作，但是从结果来看，单纯简单的手写展开没有太多性能上的提升，甚至可以说没有提升。因此需要使用neon指令集来对手写展开做进一步的向量化优化。
+
+展开操作简单概括为：我们利用加载指令将输入矩阵输入载入 NEON 寄存器中，然后直接利用这些数据实现第一个阶段矩阵运算，这个对应左乘矩阵操作。但是我们后续的右乘矩阵操作需要基于列向量进行，因此我们需要将行向量重新转置成列向量，然后利用这些列向量进行第二阶段的矩阵运算，得到最终数据，此时我们的数据以列向量形式呈现，因此需要再次转置成行向量，然后再写回内存中。
+
+一共做了三种手写向量化展开操作，分别对应 $G*g*G^T$ ，$B^T*d*B$ 和 $A^T*m*A$ 这三个比较小的变换方法。不过这三种向量化操作所带来的性能提升比较小，仅作优化尝试。
+
+\subsection{OpenBLAS 的使用}
+
+正如性能分析所讲，\inlinecode{sgemm_parallel} 进行的是一个比较大的矩阵乘法操作，这个函数所采用的朴素的三层循环结构的效率极低，尽管在原代码中利用了 OpenMP 方法进行加速，但可惜的是效果并不是很理想。
+
+所以既然我们可以使用矩阵乘法的数学库来优化我们的代码，那么我们就直接使用 OpenBLAS 中的 \inlinecode{cblas_sgemm} 操作来优化我们的矩阵乘法，效果十分显著：
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.8\textwidth]{figs/屏幕截图 2025-08-20 101808.png}
+\caption{使用 OpenBLAS 优化后的性能结果}
+\label{fig:openblas}
+\end{figure}
+
+\subsection{Tile 的使用}
+针对原本代码的缓存情况，利用 Tile 进行优化。
+
+我们只对两个部分做 Tile 的划分。在开始的时候，我们对 \inlinecode{x}, \inlinecode{y}, \inlinecode{k} 这三个区域都做了分块处理，但是结果是加速比显著下降，这可能是因为我们将 \inlinecode{k} 已到了内存循环中，但是由于数据排布等问题，对应的地址偏移量过大，导致内存访问不连续，从而降低了原本的效率。因此我们简化了原本的分块策略，改用只对 \inlinecode{x}, \inlinecode{y} 这两个区域进行分块。从小尺寸出发，发现加速比随分块的增大而逐渐增大，但对总体加速比影响不大。
+
+\subsection[其他优化]{其他优化\hfill\textnormal{\small \color{gray}作者：曹晋}}
+
+\subsubsection{对\texttt{compute\_output\_neon} 函数的小优化}
+
+正如 \ref{sec:neon_vec} 节所述，我们对三个小的矩阵乘法进行了手写向量化展开，其中 $A^T * m * A$ 是通过 \inlinecode{compute\_output\_neon} 函数实现的。
+
+在最初的版本里，只在变换的前半部分 ($A^T * m$) 使用了 Neon 指令，后半部分涉及多次从向量寄存器到通用寄存器的数据提取 (\inlinecode{vgetq_lane_f32})，随后再进行标量运算得到最终结果。
+这类操作延迟较高，打断了向量化计算的流水线。
+
+修改后的实现中，全部采用了向量化指令，减少指令流中加载/存储相关操作的总量和频次，减轻了CPU执行单元中加载/存储单元的压力。此时的内存访问分析如图 \ref{fig:out_neon_memory_access} 所示。
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figs/out_neon_mem.png}
+    \caption{\inlinecode{compute\_output\_neon} 函数优化后的内存访问情况}
+    \label{fig:out_neon_memory_access}
+\end{figure}
+
+相比于图 \ref{fig:sgemm_memory_access}，缓存未命中率有所降低；总体的加速比也有小幅提升，\inlinecode{config} 问题规模下的加速比从 22x 提升至 24x。
+这个优化通过改善计算与访存操作的协同效率，间接提升了缓存命中率。
+
+\subsubsection{访存优化的尝试}
+
+代码中有三个地方涉及不连续内存的读写：Filter 变换写入 $U$，Image 变换写入 $V$，Output 逆变换之前读取 $M$。其中 $U$ 矩阵较小，数据布局也符合 \inlinecode{cblas\_sgemm} 的要求，因此没有进行优化。
+而 $V$ 和 $M$ 矩阵较大，且 \inlinecode{ldr} 指令的开销占比较大的地方主要集中在后者（也就是跳跃读取），于是我尝试了多种方式对 $M$ 矩阵的读取进行优化。不幸的是，这些尝试并没有带来显著的性能提升，还略微削减了性能。
+
+\begin{enumerate}
+    \item 数据打包
+    
+    将 $M$ 矩阵打包成小块的 \inlinecode{M_packed}，随后将其传入 \inlinecode{compute\_output\_neon} 函数中进行处理。
+    打包操作所处的四层循环都并行化，即 \inlinecode{collapse(4)}。
+
+    这个做法并未减少随机读的总次数。它仅仅是将高延迟的 \inlinecode{ldr} 指令从计算循环中移到了一个新的打包循环里，随机读取的瓶颈依然存在。打包操作本身消耗的时间，就已超过了后续因缓存友好而节省的时间，得不偿失。
+
+    \item 手动循环展开与预取
+    
+    \begin{lstlisting}[style=C]
+// 预计算所有地址，减少重复计算
+const int base_offset = k * P + b;
+const int stride = K * P;
+
+// 直接使用指针算术和预取，提高缓存效率
+const float* M_ptr = M + base_offset;
+__builtin_prefetch(M_ptr + 4 * stride, 0, 3);
+
+mm[0]  = M_ptr[0];          mm[1]  = M_ptr[stride];     
+mm[2]  = M_ptr[2*stride];   mm[3]  = M_ptr[3*stride];
+M_ptr += 4 * stride;
+mm[4]  = M_ptr[0];          mm[5]  = M_ptr[stride];     
+mm[6]  = M_ptr[2*stride];   mm[7]  = M_ptr[3*stride];
+// ...
+    \end{lstlisting}
+
+    这个优化方法过于微观，编译器可能已经自动执行了展开，手动展开几乎没有额外收益。预取也只是软件层面的建议，能否真正命中还要看 CPU 的硬件使用情况。
+
+    \item 更改循环嵌套
+    
+    \begin{lstlisting}[style=C]
+// n, k, yy(tile), xx (tile), y, x 这六层循环不变
+// --- Before ---
+int b = (n * outHeight / 2 + y) * outWidth / 2 + x;
+for(int xi = 0; xi < 4; ++xi){
+    for(int nu = 0; nu < 4; ++nu){
+        mm[xi * 4 + nu] = M[((xi * 4 + nu) * K + k) * P + b];
+    }
+} // 非连续内存读取 M
+
+// --- After ---
+int b = (n * outHeight / 2 + y) * outWidth / 2 + x;
+for(int xi_nu = 0; xi_nu < 16; ++xi_nu) {
+    mm[xi_nu] = M[(xi_nu * K + k) * P + b];
+}
+    \end{lstlisting}
+
+    这个优化尝试是将两层循环合并成一层，但还是没解决跳跃读取的问题。
+\end{enumerate}
+
+所以，必须通过内存重排改变 $M$ 矩阵的内存布局，宏观上改变数据布局才有可能获得客观的优化，否则都是杯水车薪。
+
+\subsection{可改进的方向}
+囿于时间和能力，我们只做了如上的优化处理，但是仍有更多可以进行优化的地方。
+
+首先正如前面的加速比表现不好的分类，经过处理后发现第二种类别随着我们优化方法的使用从而得到了质的飞跃，但是第一种类别的表现尽管有些许提升，但总体表现并不是很理想，也就是说，我们所研究的优化方法对小通道数据并不是很有效果。这可能是因为我们算法的优势是用廉价的加法换取昂贵的乘法，但是当 \inlinecode{C} 比较小，所需要的计算量并不是很大，从而导致乘法阶段的优势不明显，而与此同时我们舍弃乘法时所使用的技巧又成了我们性能上的一个瓶颈。
+
+工业上的处理方法是针对不同的 \inlinecode{C} 值选择最合适的卷积方法，如直接计算或者是利用 Im2col 方法来加速我们的卷积操作，但是这是针对卷积算法而非 winograd 算法，或者说这本身也许就是 winograd 算法的一个劣势。
+
+另一个方法时对内存的处理，想法来自这篇文章\footnote{\url{https://zhuanlan.zhihu.com/p/72149270}}，也就是利用大量的内存重排改变我们原有的数据布局从而加速我们的算法，这其实在 lab2 中有所涉及，我们利用内存重排来调整我们原有的数据布局使其更适合于 SIMD 方法的使用。包括从上面的 Tile 方法的尝试可以看出，算法的内存布局并不是很友好的，如果能够重新调整数据布局，那么就可以进一步加速我们原有的算法，引入更多可能带来一定提升的代码。
+
+\section{HPCG 基准测试优化}
+
+\subsection[HPCG for Arm]{HPCG for Arm\hfill\textnormal{\small \color{gray}作者：林柯成}}
+
+本实验对HPCG基准测试进行了多种优化尝试，包括：
+
+\begin{enumerate}
+\item 官方给的模板直接跑(原始性能)
+\item 规模改小 \inlinecode{./xhpcg --nx=64 --ny=64 --nz=64 --rt=10}
+\item GCC优化版本
+\item Clang优化版本
+\item BLIS数据库优化
+\item OpenMPI并行
+\end{enumerate}
+
+\begin{table}[h]
+    \renewcommand{\arraystretch}{1.5}
+    \centering
+    \caption{不同配置下的HPCG性能对比}
+    \resizebox{\textwidth}{!}{
+        \begin{tabular}{|l|c|c|c|c|}
+        \hline
+        \textbf{配置} & \textbf{性能}(GFLOP/s) & \textbf{内存带宽}(GB/s) & \textbf{执行时间}(s) & \textbf{优化效果} \\
+        \hline
+        官方模板 & 1.57 & 11.93 & 65.5 & 基准 \\
+        \hline
+        规模缩小 & 1.57 & 11.91 & 12.1 & 无变化 \\
+        \hline
+        GCC优化 & 0.79 & 6.01 & 78.2 & -50\% \\
+        \hline
+        Clang优化 & 0.73 & 5.52 & 85.1 & \textcolor{red}{-54\%} \\
+        \hline
+        BLIS数学库 & 0.79 & 6.02 & 78.2 & -50\% \\
+        \hline
+        OpenMPI并行 & 1.74 & 13.20 & 70.0 & \textcolor{green!60!black}{+11\%} \\
+        \hline
+        \end{tabular}
+    }
+\end{table}
+
+\subsubsection{主要发现}
+
+\begin{enumerate}
+    \item 编译器优化适得其反
+    
+    GCC/Clang激进优化都导致性能下降50\%+。
+    
+    原因：过度优化破坏了内存访问模式，HPCG对内存带宽较为敏感。
+
+    \item MPI并行有效
+    唯一提升性能的优化方法：
+    \begin{itemize}
+        \item 内存带宽: 11.93 $\rightarrow$ 13.20 GB/s (+11\%)
+        \item 总体性能提升11\%
+    \end{itemize}
+
+\end{enumerate}
+
+
+\subsubsection{各组件详细性能分析}
+
+\begin{table}[h]
+    \renewcommand{\arraystretch}{1.5}
+    \centering
+    \caption{HPCG各组件详细性能对比 (GFLOP/s)}
+    \begin{tabular}{|l|c|c|c|}
+    \hline
+    \textbf{配置} & \textbf{DDOT} & \textbf{SpMV} & \textbf{MG} \\
+    \hline
+    官方模板 & 1.34 & \textcolor{green!60!black}{1.83 (最佳)} & 1.54 \\
+    \hline
+    规模缩小 & 1.35 (基本相同) & 1.80 & 1.54 \\
+    \hline
+    GCC优化 & 2.53 (+88\%) & 1.09 (-40\%) & 0.74 (-52\%) \\
+    \hline
+    Clang优化 & \textcolor{green!60!black}{2.81 (+109\%)} & 1.10 (-40\%) & 0.67 (-57\%) \\
+    \hline
+    BLIS优化 & 2.54 (+89\%) & 1.09 (-40\%) & 0.74 (-52\%) \\
+    \hline
+    OpenMPI & 2.08 (+55\%) & 1.68 (-8\%) & \textcolor{green!60!black}{1.78 (+16\%)} \\
+    \hline
+    \end{tabular}
+\end{table}
+
+从表格可以看出：
+
+\begin{itemize}
+    \item \textbf{\heiti{DDOT 操作}}：所有优化方法都显著提升了性能，其中 Clang 优化效果最佳，提升109\%
+    \item \textbf{\heiti{SpMV 操作}}：除 OpenMPI 外，其他优化方法都导致性能下降，官方模板表现最佳
+    \item \textbf{\heiti{MG 操作}}：只有 OpenMPI 带来性能提升(+16\%)，其他优化方法都显著降低性能
+\end{itemize}
+
+这进一步证实了编译器激进优化对内存密集型操作（SpMV、MG）的负面影响，而对计算密集型操作（DDOT）有正面作用。
+
+\subsection[HPCG for NVIDIA GPU]{HPCG for NVIDIA GPU\hfill\textnormal{\small \color{gray}作者：王耀}}
+
+\subsubsection{编译和运行}
+
+首先下载GitHub上的nvidia-hpcg仓库：
+
+\begin{lstlisting}[style=bash]
+git clone https://github.com/NVIDIA/nvidia-hpcg
+\end{lstlisting}
+
+\subparagraph{修改\texttt{build\_sample.sh}}
+
+修改 \inlinecode{MPI_PATH}、\inlinecode{CUDA_PATH}、\inlinecode{MATHLIBS_PATH}、\inlinecode{NCCL_PATH}、\inlinecode{NVPL_SPARSE_PATH} 这几个环境变量。但是其实因为集群自带了cuda toolkits，所以只要写一个 \inlinecode{CUDA_PATH}，之后它的 \inlinecode{include} 和 \inlinecode{lib64} 文件夹内就有include库和动态链接文件了。这里由于我最开始认为集群没有nccl，所以nccl是spack下载的，所以我不确定nccl是否也在上述cuda toolkits中。
+
+由于我们的V100集群是 \inlinecode{x86+sm70} 的，所以 \inlinecode{USE_GRACE} 置0，其他选项都保留1即可。
+
+\subparagraph{修改\texttt{Make.CUDA\_X86}}
+
+由于我们的机器是 \inlinecode{sm70} 的，而这个nvidia-hpcg默认是为80 90 100三个架构的机器构建代码，所以我们要把其中一个改为70，将 \inlinecode{sm_80} 和 \inlinecode{compute_80} 中的80改为70即可。
+
+\subparagraph{修改\texttt{run\_sample.sh}}
+
+这里同样要将动态库文件路径放上来，否则运行会报错找不到动态库文件。
+
+这里 \inlinecode{run_sample.sh} 给出了两种架构上运行的代码，只有第一个 \inlinecode{mpirun} 是 \inlinecode{x86} 架构的，其他都是 \inlinecode{aarch64}，也就是arm架构的，不再测试，所以都注释掉吧。
+
+\subparagraph{运行代码}
+
+这里我尝试过 \inlinecode{sbatch}，但是发现V100最多只给申请1个节点两块卡，所以我就直接 \inlinecode{salloc} 了。
+
+\begin{lstlisting}[style=bash]
+salloc --gpus=2 -p V100
+\end{lstlisting}
+
+然后就可以调整 \inlinecode{run_sample.sh} 中的 \inlinecode{-np} 参数了。只要加个权限，就可以直接运行了：
+
+\begin{lstlisting}[style=bash]
+chmod +x ./build_sample.sh
+chmod +x ./run_sample.sh
+./run_sample.sh
+\end{lstlisting}
+
+\subparagraph{其他修改}
+
+如果要使用clang编译 \inlinecode{.cu} 文件，则在 \inlinecode{Make.CUDA_X86} 文件里要把 \inlinecode{CXX} 和 \inlinecode{CXXFLAGS} 替换为：
+
+\begin{lstlisting}[style=bash]
+CXX = clang++
+CXXFLAGS = $(HPCG_DEFS) -std=c++17 -O3 -fopenmp -march=$(CPU_ARCH) -mtune=$(CPU_ARCH) -fvectorize -funroll-loops -DTHRUST_PROVIDE_LEGACY_ARCH_MACROS=1 -lcudart
+\end{lstlisting}
+
+需要加一个 \inlinecode{-lcudart}，因为clang默认不编译 \inlinecode{cudaMemcpy} 这一类函数，会报错没有这个函数，这个标签可以让clang去寻找链接这几个函数的库。
+
+但是比较意外的是，和网络上说的clang会带来提速不一样，我用clang编译反而计算性能下降了（Gflops下降了约40\%）。
+
+值得一提的是，输入参数可以直接通过 \inlinecode{-nx} \inlinecode{-ny} \inlinecode{-nz} 指定，\inlinecode{hpcg.sh} 脚本会接受这几个参数然后作为指定问题规模，否则会读取 \inlinecode{./bin/sample-dat/hpcg.dat} 中的数据文件。
+
+其他的修改只要在 \inlinecode{Make.CUDA_X86} 中直接修改即可。
+
+\subsubsection{测试结果}
+
+在配置基本完成后，开始针对提示进行修改尝试。
+
+HPCG输入文件在这里可以用 \inlinecode{hpcg.sh} 脚本的参数传递来替代，整体上来讲是问题规模越大运算能力越强，但是当问题规模出现 \inlinecode{203 203 203} 这类奇数甚至质数时性能下降比较严重（不用 \inlinecode{SPARSE} 编译的文件运行结果对比来看，97和264，在第一次采用稀疏矩阵库编译后会有分块奇偶检测）。
+
+网络上有帖子说使用clang代替 \inlinecode{nvcc} 编译可以获取更好的性能，但是使用clang之后计算性能反而下降了40\%左右。
+
+原编译选项是 \inlinecode{-O3} + \inlinecode{-Ofast}，GPU部分已经最优，CPU部分经过修改调试，影响不大。
+
+至于不同的数学库，由于官方文档强调CUDA内的稀疏矩阵数学运算库是性能很关键的一环，而且GPU代码似乎也只有CUDA一家提供的数学库符合源代码里面调用的接口，所以这部分最后我没有做。
+
+更换MPI时，更换其他的MPI都会出现 \inlinecode{ompi_mpi_} 开头的名称找不到链接库的问题，似乎源代码使用了OpenMPI特有的接口和变量，我不打算去修改源代码，所以这部分没能完成。
+
+调整核心数和进程数。经过反复调整 \inlinecode{-np 2} 时效果最好，因为 \inlinecode{sbatch} 最多1个节点两块卡，选择进程多了反而会计算性能下降，可能是出现了抢SM的现象。进程过多会直接出现超出内存限制的情况。即使是保持进程总占用内存不变，也是 \inlinecode{-np 2} 最快。\inlinecode{-np 3} 和 \inlinecode{-np 4} 速度都比较慢。
+
+\subparagraph{测试结果详细数据}
+
+\begin{enumerate}
+\item 256 256 256, nvcc, \inlinecode{-O3 -Ofast}, \inlinecode{-np 1}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=138.041
+Final Summary::HPCG 2.4 rating for historical reasons is=138.327
+Final Summary::Results are valid but execution time (sec) is=11.1961
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 256 256 256, nvcc, \inlinecode{-O3 -Ofast}, \inlinecode{-np 2} \textcolor{green!60!black}{(最优)}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=268.367
+Final Summary::HPCG 2.4 rating for historical reasons is=268.981
+Final Summary::Results are valid but execution time (sec) is=11.5315
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 16 16 16, nvcc, \inlinecode{-O3 -Ofast}, \inlinecode{-np 2}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=2.47372
+Final Summary::HPCG 2.4 rating for historical reasons is=2.79026
+Final Summary::Results are valid but execution time (sec) is=9.93131
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 128 128 128, nvcc, \inlinecode{-O3 -Ofast}, \inlinecode{-np 2}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=236.219
+Final Summary::HPCG 2.4 rating for historical reasons is=237.312
+Final Summary::Results are valid but execution time (sec) is=10.3391
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 203 203 203, nvcc, \inlinecode{-O3 -Ofast}, \inlinecode{-np 2}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=64.7172
+Final Summary::HPCG 2.4 rating for historical reasons is=65.1909
+Final Summary::Results are valid but execution time (sec) is=9.47067
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+这个测试案例比较神奇，我自己都没有复刻成功。最开始我没使用稀疏矩阵库的时候测出来了这个结果，但是后来即使我 \inlinecode{make clean} 之后不用稀疏矩阵库，也会提示稀疏矩阵生成文件的 \inlinecode{GenerateCoarseProblem} 函数里有个 \inlinecode{\%2} 论断错误。很神奇，没有再次复刻过这个测试，但是它确实第一次在偶然间成功了。
+
+\item 256 256 256, \inlinecode{clang++}, \inlinecode{-O3}, \inlinecode{-np 2}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=158.087
+Final Summary::HPCG 2.4 rating for historical reasons is=158.959
+Final Summary::Results are valid but execution time (sec) is=11.6416
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 16 16 16, \inlinecode{clang++}, \inlinecode{-O3}, \inlinecode{-np 2}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=0.592648
+Final Summary::HPCG 2.4 rating for historical reasons is=0.598816
+Final Summary::Results are valid but execution time (sec) is=10.1518
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 16 16 16, nvcc, \inlinecode{-O3 -O3}, \inlinecode{-np 2}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=0.366568
+Final Summary::HPCG 2.4 rating for historical reasons is=0.368847
+Final Summary::Results are valid but execution time (sec) is=10.0563
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 256 256 256, nvcc, \inlinecode{-O3 -O3}, \inlinecode{-np 2}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=264.233
+Final Summary::HPCG 2.4 rating for historical reasons is=267.233
+Final Summary::Results are valid but execution time (sec) is=11.606
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 256 256 256, nvcc, \inlinecode{-O3 -O2}, \inlinecode{-np 2}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=266.509
+Final Summary::HPCG 2.4 rating for historical reasons is=267.175
+Final Summary::Results are valid but execution time (sec) is=11.6082
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 16 16 16, nvcc, \inlinecode{-O3 -O2}, \inlinecode{-np 2}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=2.5577
+Final Summary::HPCG 2.4 rating for historical reasons is=2.59437
+Final Summary::Results are valid but execution time (sec) is=9.319
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 256 256 128, nvcc, \inlinecode{-O3 -Ofast}, \inlinecode{-np 4}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=200.48
+Final Summary::HPCG 2.4 rating for historical reasons is=201.083
+Final Summary::Results are valid but execution time (sec) is=12.3582
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\item 256 256 256, nvcc, \inlinecode{-O3 -Ofast}, \inlinecode{-np 4}
+\begin{lstlisting}[style=bash]
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=107.445
+Final Summary::HPCG 2.4 rating for historical reasons is=107.622
+Final Summary::Results are valid but execution time (sec) is=11.5908
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\end{enumerate}
+
+\appendix
+
+\section{最终运行结果}
+
+\subsection{Winograd}
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figs/最终运行结果(config, 16线程).png}
+    \caption{16 线程, \inlinecode{config} 问题规模下的最终运行结果}
+\end{figure}
+
+\subsection{HPCG}
+
+\subsubsection{HPCG for Arm}
+
+\begin{lstlisting}[style=bash]
+HPCG-Benchmark_6.txt
+                                                      
+########## Reproducibility Summary  ##########=
+Reproducibility Information=
+Reproducibility Information::Result=PASSED
+Reproducibility Information::Scaled residual mean=4.99963e-08
+Reproducibility Information::Scaled residual variance=0
+########## Performance Summary (times in sec) ##########=
+Benchmark Time Summary=
+Benchmark Time Summary::Optimization phase=1.49e-07
+Benchmark Time Summary::DDOT=0.981091
+Benchmark Time Summary::WAXPBY=0.893898
+Benchmark Time Summary::SpMV=10.84
+Benchmark Time Summary::MG=57.2804
+Benchmark Time Summary::Total=69.9997
+Floating Point Operations Summary=
+Floating Point Operations Summary::Raw DDOT=2.03825e+09
+Floating Point Operations Summary::Raw WAXPBY=2.03825e+09
+Floating Point Operations Summary::Raw SpMV=1.82321e+10
+Floating Point Operations Summary::Raw MG=1.01708e+11
+Floating Point Operations Summary::Total=1.24016e+11
+Floating Point Operations Summary::Total with convergence overhead=1.24016e+11
+GB/s Summary=
+GB/s Summary::Raw Read B/W=10.9179
+GB/s Summary::Raw Write B/W=2.52324
+GB/s Summary::Raw Total B/W=13.4411
+GB/s Summary::Total with convergence and optimization phase overhead=13.1983
+GFLOP/s Summary=
+GFLOP/s Summary::Raw DDOT=2.07754
+GFLOP/s Summary::Raw WAXPBY=2.28019
+GFLOP/s Summary::Raw SpMV=1.68192
+GFLOP/s Summary::Raw MG=1.77561
+GFLOP/s Summary::Raw Total=1.77167
+GFLOP/s Summary::Total with convergence overhead=1.77167
+GFLOP/s Summary::Total with convergence and optimization phase overhead=1.73967
+User Optimization Overheads=
+User Optimization Overheads::Optimization phase time (sec)=1.49e-07
+User Optimization Overheads::Optimization phase time vs reference SpMV+MG time=6.17265e-07
+DDOT Timing Variations=
+DDOT Timing Variations::Min DDOT MPI_Allreduce time=0.000572753
+DDOT Timing Variations::Max DDOT MPI_Allreduce time=0.000572753
+DDOT Timing Variations::Avg DDOT MPI_Allreduce time=0.000572753
+Final Summary=
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=1.73967
+Final Summary::HPCG 2.4 rating for historical reasons is=1.77167
+Final Summary::Reference version of ComputeDotProduct used=Performance results are most likely suboptimal
+Final Summary::Reference version of ComputeSPMV used=Performance results are most likely suboptimal
+Final Summary::Reference version of ComputeMG used=Performance results are most likely suboptimal
+Final Summary::Reference version of ComputeWAXPBY used=Performance results are most likely suboptimal
+Final Summary::Results are valid but execution time (sec) is=69.9997
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\subsubsection{HPCG for NVIDIA GPU}
+
+\begin{lstlisting}[style=bash]
+h3240104875@v22:~/test/HPC101/src/project/HPCG/nvidia/nvidia-hpcg$ ./run_sample.sh
+[v22:183554] SET coll_hcoll_np=0
+=== DEBUG: launching xhpcg ===
+=== DEBUG: launching xhpcg ===
+CUDA_VISIBLE_DEVICES= None
+CUDA_VISIBLE_DEVICES= None
+cudaGetDeviceCount: 2
+=== end DEBUG ===
+cudaGetDeviceCount: 2
+=== end DEBUG ===
+HPCG-NVIDIA 24.09.0  -- NVIDIA accelerated HPCG benchmark -- NVIDIA
+Build v0.5.9 
+
+Start of application (GPU-Only) ...
+Initial Residual = 7303.54
+Iteration = 1   Scaled Residual = 0.18372
+Iteration = 2   Scaled Residual = 0.100452
+Iteration = 3   Scaled Residual = 0.069214
+Iteration = 4   Scaled Residual = 0.0528148
+Iteration = 5   Scaled Residual = 0.0426758
+Iteration = 6   Scaled Residual = 0.0357773
+Iteration = 7   Scaled Residual = 0.0307818
+Iteration = 8   Scaled Residual = 0.0270043
+Iteration = 9   Scaled Residual = 0.0240541
+Iteration = 10   Scaled Residual = 0.0216869
+Iteration = 11   Scaled Residual = 0.0197412
+Iteration = 12   Scaled Residual = 0.0181068
+Iteration = 13   Scaled Residual = 0.0167071
+Iteration = 14   Scaled Residual = 0.0154909
+Iteration = 15   Scaled Residual = 0.0144245
+Iteration = 16   Scaled Residual = 0.0134847
+Iteration = 17   Scaled Residual = 0.0126549
+Iteration = 18   Scaled Residual = 0.0119208
+Iteration = 19   Scaled Residual = 0.0112679
+Iteration = 20   Scaled Residual = 0.0106824
+Iteration = 21   Scaled Residual = 0.0101512
+Iteration = 22   Scaled Residual = 0.00966325
+Iteration = 23   Scaled Residual = 0.0092116
+Iteration = 24   Scaled Residual = 0.00879262
+Iteration = 25   Scaled Residual = 0.00840519
+Iteration = 26   Scaled Residual = 0.00804931
+Iteration = 27   Scaled Residual = 0.00772461
+Iteration = 28   Scaled Residual = 0.00742867
+Iteration = 29   Scaled Residual = 0.00715805
+Iteration = 30   Scaled Residual = 0.00690802
+Iteration = 31   Scaled Residual = 0.00667521
+Iteration = 32   Scaled Residual = 0.00646071
+Iteration = 33   Scaled Residual = 0.00627821
+Iteration = 34   Scaled Residual = 0.00617219
+Iteration = 35   Scaled Residual = 0.0062569
+Iteration = 36   Scaled Residual = 0.00674
+Iteration = 37   Scaled Residual = 0.00774823
+Iteration = 38   Scaled Residual = 0.00849897
+Iteration = 39   Scaled Residual = 0.00717835
+Iteration = 40   Scaled Residual = 0.00489946
+Iteration = 41   Scaled Residual = 0.00423696
+Iteration = 42   Scaled Residual = 0.00457959
+Iteration = 43   Scaled Residual = 0.00358837
+Iteration = 44   Scaled Residual = 0.00336436
+Iteration = 45   Scaled Residual = 0.00329685
+Iteration = 46   Scaled Residual = 0.00258079
+Iteration = 47   Scaled Residual = 0.00284143
+Iteration = 48   Scaled Residual = 0.00216741
+Iteration = 49   Scaled Residual = 0.00232435
+Iteration = 50   Scaled Residual = 0.0018576
+GPU Rank Info:
+ | cuSPARSE version 12.5
+ | Reference CPU memory = 7487.86 MB
+ | GPU Name: 'Tesla V100-SXM2-32GB' 
+ | GPU Memory Use: 13765 MB / 32494 MB
+ | Process Grid: 1x1x2
+ | Local Domain: 256x256x256
+ | Number of CPU Threads: 2
+ | Slice Size: 4096
+WARNING: PERFORMING UNPRECONDITIONED ITERATIONS
+Call [0] Number of Iterations [11] Scaled Residual [1.19599e-14]
+WARNING: PERFORMING UNPRECONDITIONED ITERATIONS
+Call [1] Number of Iterations [11] Scaled Residual [1.19599e-14]
+Call [0] Number of Iterations [2] Scaled Residual [8.77987e-18]
+Call [1] Number of Iterations [2] Scaled Residual [8.77987e-18]
+Departure from symmetry (scaled) for SpMV abs(x'*A*y - y'*A*x) = 0
+Departure from symmetry (scaled) for MG abs(x'*Minv*y - y'*Minv*x) = 0
+SpMV call [0] Residual [0]
+SpMV call [1] Residual [0]
+Initial Residual = 7303.54
+Iteration = 1   Scaled Residual = 0.220811
+Iteration = 2   Scaled Residual = 0.11966
+Iteration = 3   Scaled Residual = 0.0813754
+Iteration = 4   Scaled Residual = 0.0615804
+Iteration = 5   Scaled Residual = 0.0495548
+Iteration = 6   Scaled Residual = 0.0414411
+Iteration = 7   Scaled Residual = 0.0356072
+Iteration = 8   Scaled Residual = 0.0312113
+Iteration = 9   Scaled Residual = 0.0277698
+Iteration = 10   Scaled Residual = 0.0250043
+Iteration = 11   Scaled Residual = 0.0227328
+Iteration = 12   Scaled Residual = 0.0208297
+Iteration = 13   Scaled Residual = 0.0192148
+Iteration = 14   Scaled Residual = 0.0178255
+Iteration = 15   Scaled Residual = 0.0166163
+Iteration = 16   Scaled Residual = 0.0155551
+Iteration = 17   Scaled Residual = 0.014616
+Iteration = 18   Scaled Residual = 0.0137796
+Iteration = 19   Scaled Residual = 0.0130303
+Iteration = 20   Scaled Residual = 0.012355
+Iteration = 21   Scaled Residual = 0.0117443
+Iteration = 22   Scaled Residual = 0.0111893
+Iteration = 23   Scaled Residual = 0.0106833
+Iteration = 24   Scaled Residual = 0.0102197
+Iteration = 25   Scaled Residual = 0.00979227
+Iteration = 26   Scaled Residual = 0.00939588
+Iteration = 27   Scaled Residual = 0.00902573
+Iteration = 28   Scaled Residual = 0.00867696
+Iteration = 29   Scaled Residual = 0.00834732
+Iteration = 30   Scaled Residual = 0.00803581
+Iteration = 31   Scaled Residual = 0.00774717
+Iteration = 32   Scaled Residual = 0.00749395
+Iteration = 33   Scaled Residual = 0.00730099
+Iteration = 34   Scaled Residual = 0.00720891
+Iteration = 35   Scaled Residual = 0.00727342
+Iteration = 36   Scaled Residual = 0.00753894
+Iteration = 37   Scaled Residual = 0.00796745
+Iteration = 38   Scaled Residual = 0.00829057
+Iteration = 39   Scaled Residual = 0.00795864
+Iteration = 40   Scaled Residual = 0.00665145
+Iteration = 41   Scaled Residual = 0.00495703
+Iteration = 42   Scaled Residual = 0.00381704
+Iteration = 43   Scaled Residual = 0.00363978
+Iteration = 44   Scaled Residual = 0.00399258
+Iteration = 45   Scaled Residual = 0.00362857
+Iteration = 46   Scaled Residual = 0.00281041
+Iteration = 47   Scaled Residual = 0.00274019
+Iteration = 48   Scaled Residual = 0.00280841
+Iteration = 49   Scaled Residual = 0.00222236
+Iteration = 50   Scaled Residual = 0.00216282
+Iteration = 51   Scaled Residual = 0.00209317
+Iteration = 52   Scaled Residual = 0.00170094
+Call [0] Scaled Residual [0.00170094]
+Call [1] Scaled Residual [0.00170094]
+Call [2] Scaled Residual [0.00170094]
+Call [3] Scaled Residual [0.00170094]
+Call [4] Scaled Residual [0.00170094]
+HPCG-Benchmark
+version=3.1
+Release date=March 28, 2019
+Machine Summary=
+Machine Summary::Distributed Processes=2
+Machine Summary::Threads per processes=2
+Global Problem Dimensions=
+Global Problem Dimensions::Global nx=256
+Global Problem Dimensions::Global ny=256
+Global Problem Dimensions::Global nz=512
+Processor Dimensions=
+Processor Dimensions::npx=1
+Processor Dimensions::npy=1
+Processor Dimensions::npz=2
+Local Domain Dimensions=
+Local Domain Dimensions::nx=256
+Local Domain Dimensions::ny=256
+########## Problem Summary  ##########=
+Setup Information=
+Setup Information::Setup Time=0.0531806
+Linear System Information=
+Linear System Information::Number of Equations=33554432
+Linear System Information::Number of Nonzero Terms=900083704
+Multigrid Information=
+Multigrid Information::Number of coarse grid levels=3
+Multigrid Information::Coarse Grids=
+Multigrid Information::Coarse Grids::Grid Level=1
+Multigrid Information::Coarse Grids::Number of Equations=4194304
+Multigrid Information::Coarse Grids::Number of Nonzero Terms=111777784
+Multigrid Information::Coarse Grids::Number of Presmoother Steps=1
+Multigrid Information::Coarse Grids::Number of Postsmoother Steps=1
+Multigrid Information::Coarse Grids::Grid Level=2
+Multigrid Information::Coarse Grids::Number of Equations=524288
+Multigrid Information::Coarse Grids::Number of Nonzero Terms=13790200
+Multigrid Information::Coarse Grids::Number of Presmoother Steps=1
+Multigrid Information::Coarse Grids::Number of Postsmoother Steps=1
+Multigrid Information::Coarse Grids::Grid Level=3
+Multigrid Information::Coarse Grids::Number of Equations=65536
+Multigrid Information::Coarse Grids::Number of Nonzero Terms=1678840
+Multigrid Information::Coarse Grids::Number of Presmoother Steps=1
+Multigrid Information::Coarse Grids::Number of Postsmoother Steps=1
+########## Memory Use Summary  ##########=
+Memory Use Information=
+Memory Use Information::Total memory used for data (Gbytes)=23.984
+Memory Use Information::Memory used for OptimizeProblem data (Gbytes)=0
+Memory Use Information::Bytes per equation (Total memory / Number of Equations)=714.78
+Memory Use Information::Memory used for linear system and CG (Gbytes)=21.1078
+Memory Use Information::Coarse Grids=
+Memory Use Information::Coarse Grids::Grid Level=1
+Memory Use Information::Coarse Grids::Memory used=2.5215
+Memory Use Information::Coarse Grids::Grid Level=2
+Memory Use Information::Coarse Grids::Memory used=0.315278
+Memory Use Information::Coarse Grids::Grid Level=3
+Memory Use Information::Coarse Grids::Memory used=0.0394332
+########## V&V Testing Summary  ##########=
+Spectral Convergence Tests=
+Spectral Convergence Tests::Result=PASSED
+Spectral Convergence Tests::Unpreconditioned=
+Spectral Convergence Tests::Unpreconditioned::Maximum iteration count=11
+Spectral Convergence Tests::Unpreconditioned::Expected iteration count=12
+Spectral Convergence Tests::Preconditioned=
+Spectral Convergence Tests::Preconditioned::Maximum iteration count=2
+Spectral Convergence Tests::Preconditioned::Expected iteration count=2
+Departure from Symmetry |x'Ay-y'Ax|/(2*||x||*||A||*||y||)/epsilon=
+Departure from Symmetry |x'Ay-y'Ax|/(2*||x||*||A||*||y||)/epsilon::Result=PASSED
+Departure from Symmetry |x'Ay-y'Ax|/(2*||x||*||A||*||y||)/epsilon::Departure for SpMV=0
+Departure from Symmetry |x'Ay-y'Ax|/(2*||x||*||A||*||y||)/epsilon::Departure for MG=0
+########## Iterations Summary  ##########=
+Iteration Count Information=
+Iteration Count Information::Result=PASSED
+Iteration Count Information::Reference CG iterations per set=50
+Iteration Count Information::Optimized CG iterations per set=52
+Iteration Count Information::Total number of reference iterations=250
+Iteration Count Information::Total number of optimized iterations=260
+########## Reproducibility Summary  ##########=
+Reproducibility Information=
+Reproducibility Information::Result=PASSED
+Reproducibility Information::Scaled residual mean=0.00170094
+Reproducibility Information::Scaled residual variance=0
+########## Performance Summary (times in sec) ##########=
+Benchmark Time Summary=
+Benchmark Time Summary::Optimization phase=0.178888
+Benchmark Time Summary::DDOT=0.228619
+Benchmark Time Summary::WAXPBY=0.391315
+Benchmark Time Summary::SpMV=2.15486
+Benchmark Time Summary::MG=8.75655
+Benchmark Time Summary::Total=11.5315
+Floating Point Operations Summary=
+Floating Point Operations Summary::Raw DDOT=5.26805e+10
+Floating Point Operations Summary::Raw WAXPBY=5.26805e+10
+Floating Point Operations Summary::Raw SpMV=4.77044e+11
+Floating Point Operations Summary::Raw MG=2.66844e+12
+Floating Point Operations Summary::Total=3.25085e+12
+Floating Point Operations Summary::Total with convergence overhead=3.12581e+12
+GB/s Summary=
+GB/s Summary::Raw Read B/W=1736.63
+GB/s Summary::Raw Write B/W=401.363
+GB/s Summary::Raw Total B/W=2137.99
+GB/s Summary::Total with convergence and optimization phase overhead=2035.28
+GFLOP/s Summary=
+GFLOP/s Summary::Raw DDOT=230.429
+GFLOP/s Summary::Raw WAXPBY=134.624
+GFLOP/s Summary::Raw SpMV=221.381
+GFLOP/s Summary::Raw MG=304.737
+GFLOP/s Summary::Raw Total=281.91
+GFLOP/s Summary::Total with convergence overhead=271.067
+GFLOP/s Summary::Total with convergence and optimization phase overhead=268.367
+User Optimization Overheads=
+User Optimization Overheads::Optimization phase time (sec)=0.178888
+User Optimization Overheads::Optimization phase time vs reference SpMV+MG time=0.0311786
+DDOT Timing Variations=
+DDOT Timing Variations::Min DDOT MPI_Allreduce time=0.00212114
+DDOT Timing Variations::Max DDOT MPI_Allreduce time=0.18167
+DDOT Timing Variations::Avg DDOT MPI_Allreduce time=0.0918957
+Final Summary=
+Final Summary::HPCG result is VALID with a GFLOP/s rating of=268.367
+Final Summary::HPCG 2.4 rating for historical reasons is=268.981
+Final Summary::Results are valid but execution time (sec) is=11.5315
+Final Summary::Official results execution time (sec) must be at least=1800
+\end{lstlisting}
+
+\end{document}

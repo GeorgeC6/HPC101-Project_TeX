@@ -1,0 +1,35 @@
+\subsection{优化结果}
+
+\begin{frame}{优化效果总结}
+  \begin{itemize}
+    \item \textbf{第二类参数组合} (高通道数+小空间尺寸): 质的飞跃
+    \item \textbf{第一类参数组合} (低通道数): 提升有限
+    \item \textbf{主要贡献}: OpenBLAS 替换 + NEON 向量化
+  \end{itemize}
+  
+  \vspace{0.5cm}
+  \textbf{性能瓶颈分析}:
+  \begin{itemize}
+    \item 低通道数时，乘法开销相对较小
+    \item Winograd 的变换开销反而成为瓶颈
+    \item 算法优势在计算密集场景下才明显
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{改进方向}
+  \begin{enumerate}
+    \item \textbf{算法选择策略}
+    \begin{itemize}
+      \item 根据通道数 C 选择最优卷积方法
+      \item 小 C 值时使用直接卷积或 Im2col
+    \end{itemize}
+    
+    \item \textbf{内存布局重排}
+    \begin{itemize}
+      \item 改变 $U, V, M$ 矩阵的存储布局
+      \item 使访存模式更加缓存友好
+      \item 数据布局更适合于 SIMD 处理
+    \end{itemize}
+    
+  \end{enumerate}
+\end{frame}

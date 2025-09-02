@@ -1,0 +1,36 @@
+\section{项目概述}
+
+\begin{frame}{项目背景}
+  \begin{itemize}
+    \item \textbf{目标平台}: 鲲鹏 920 (ARM64) 与 NVIDIA V100 GPU
+    \item \textbf{主要任务}:
+    \begin{enumerate}
+      \item Winograd 卷积算法优化
+      \item HPCG 基准测试性能调优
+    \end{enumerate}
+    \item \textbf{关键挑战}: 访存瓶颈、问题规模、并行效率
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{主要优化方向}
+  \begin{columns}
+    \begin{column}{0.5\textwidth}
+      \textbf{Winograd 优化}
+      \begin{itemize}
+        \item OpenBLAS 数学库
+        \item ARM NEON 向量化
+        \item Tile 分块策略
+        \item 内存访问优化
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{HPCG 基准测试}
+      \begin{itemize}
+        \item 编译器优化分析
+        \item OpenMPI 并行
+        \item 性能组件分析
+        \item 问题规模调整
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}

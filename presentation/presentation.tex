@@ -1,0 +1,74 @@
+\documentclass[aspectratio=169]{beamer}
+
+% 使用 metropolis 主题
+\usetheme{metropolis}
+
+% Metadata
+\title{HPC101 - 课程项目答辩}
+\subtitle{Winograd 卷积优化 \& HPCG 基准测试优化} 
+\author{曹晋 \and 黄致毅 \and 林柯成 \and 王耀}
+\date{\today}
+\institute{Zhejiang University}
+
+\usepackage{xeCJK}
+\usepackage{listings}
+\usepackage{multirow}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+
+% 包含颜色和代码样式定义
+\input{color}
+\input{code}
+
+% 中文字体设置
+\setCJKmainfont{PingFang SC}
+\setCJKsansfont{PingFang SC}
+\setCJKmonofont{PingFang SC}
+
+\hypersetup{
+    pdftitle={\inserttitle},
+    pdfpagemode=FullScreen,
+}
+
+\metroset{sectionpage = progressbar}
+\metroset{subsectionpage = progressbar}
+\metroset{progressbar = frametitle}
+\metroset{numbering = fraction}
+\metroset{block = fill}
+
+% Progress bar thickness
+\makeatletter
+\setlength{\metropolis@titleseparator@linewidth}{2pt}
+\setlength{\metropolis@progressonsectionpage@linewidth}{2pt}
+\setlength{\metropolis@progressinheadfoot@linewidth}{2pt}
+\makeatother
+
+
+\begin{document}
+
+\maketitle
+
+% Outline (Table of Contents)
+\begin{frame}{目录}
+  \tableofcontents
+\end{frame}
+
+\input{sections/intro}
+\input{sections/winograd/analysis}
+\input{sections/winograd/optimization}
+\input{sections/winograd/results}
+\input{sections/hpcg/arm}
+\input{sections/hpcg/gpu}
+\input{sections/conclusion}
+
+% Q&A
+\begin{frame}[standout]
+    \Huge\textsc{Thank You!}
+    \vfill
+    \LARGE\textsc{Any Questions?}
+    \vfill
+    \large\textsc{曹晋 \quad 黄致毅\quad 林柯成\quad 王耀}
+\end{frame}
+
+\end{document}

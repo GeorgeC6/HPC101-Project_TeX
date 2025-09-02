@@ -1,0 +1,18 @@
+\frametitle{NEON 向量化}
+\textbf{核心思想}: 对小矩阵变换进行手写展开
+
+  \begin{itemize}
+    \item 针对 $G*g*G^T$, $B^T*d*B$, $A^T*m*A$ 三个变换
+    \item 利用 NEON 寄存器并行处理 4 个 float
+    \item 减少标量运算，避免流水线中断
+  \end{itemize}
+
+  \begin{lstlisting}[style=C, basicstyle=\small]
+// 使用 NEON 并行加载和计算(节选)
+float32x4_t d0 = vld1q_f32(d + 0);
+float32x4_t tmp0 = vsubq_f32(d0, d2);
+float32x4_t v_col1 = vaddq_f32(t_col1, t_col2);
+vst1q_f32(v + 0, v_row0);
+  \end{lstlisting}
+
+  \textcolor{themeblue}{\textbf{效果}}: 配合其他优化，加速比从 22x 提升至 24x

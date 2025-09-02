@@ -1,0 +1,51 @@
+\section{Winograd 卷积优化}
+
+\subsection{性能分析}
+
+\begin{frame}{原始性能表现}
+  \begin{table}
+    \centering
+    \caption{原始 Winograd 算法性能结果(部分)}
+    \footnotesize
+    \begin{tabular}{|l|c|c|}
+    \hline
+    \textbf{参数组合} & \textbf{加速比} & \textbf{性能特征} \\
+    \hline
+    (3, 112, 112, 64, 64) & 0.90 & \textcolor{red!60!white}{性能下降} \\
+    (32, 112, 112, 64, 64) & 1.70 & 良好加速 \\
+    (128, 50, 50, 128, 64) & 0.30 & \textcolor{red}{严重下降} \\
+    (512, 16, 16, 2048, 64) & 2.92 & \textcolor{green!60!black}{最佳性能} \\
+    \hline
+    \end{tabular}
+  \end{table}
+  
+  \vspace{0.5cm}
+  \textbf{发现}:
+  \begin{itemize}
+    \item 1/3 参数组合加速比仅 0.3 左右
+    \item 性能瓶颈主要在\textcolor{red}{低通道数}和\textcolor{red}{高通道数+小空间尺寸}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{性能瓶颈分析}
+  \begin{columns}
+    \begin{column}{0.6\textwidth}
+      \textbf{perf 分析结果}:
+      \begin{itemize}
+        \item \texttt{sgemm\_parallel} 函数耗时最长
+        \item \texttt{ldr} 指令开销 > 50\%
+        \item 缓存未命中率 1.16\% (偏高)
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \begin{figure}
+        \centering
+        \includegraphics[width=\textwidth]{../report/figs/perf1.png}
+        \caption{perf 分析}
+      \end{figure}
+    \end{column}
+  \end{columns}
+  
+  \vspace{0.3cm}
+  \alert{核心问题}: 内存访问瓶颈，而非计算瓶颈
+\end{frame}

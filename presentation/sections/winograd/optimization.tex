@@ -1,0 +1,90 @@
+\subsection{优化策略}
+
+\begin{frame}{优化方法概览}
+  \begin{enumerate}
+    \item \textbf{OpenBLAS 数学库} - 替换朴素矩阵乘法
+    \item \textbf{手写向量化展开} - ARM NEON 指令集
+    \item \textbf{Tile 分块策略} - 改善缓存利用率
+    \item \textbf{访存优化} - 针对 $M$ 矩阵读取模式
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}[fragile]{OpenBLAS 的使用}
+  \begin{columns}
+    \begin{column}{0.6\textwidth}
+      \textbf{问题}:
+      \begin{itemize}
+        \item \texttt{sgemm\_parallel} 使用朴素三层循环
+        \item OpenMP 并行效果有限
+        \item 成为主要性能瓶颈
+      \end{itemize}
+      
+      \vspace{0.5cm}
+      \textbf{解决方案}:
+      \begin{itemize}
+        \item 使用 \texttt{cblas\_sgemm}
+        \begin{lstlisting}[style=C, basicstyle=\tiny]
+// M[xi, nu, :, :] = U[xi, nu, :, :] * V[xi, nu, :, :]
+cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, K, P, C, 1.0f, U_ptr, C, V_ptr, P, 0.0f, M_ptr, P);
+        \end{lstlisting}
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \begin{figure}
+        \centering
+        \includegraphics[width=\textwidth]{../report/figs/屏幕截图 2025-08-20 101808.png}
+        \caption{OpenBLAS 优化效果}
+      \end{figure}
+    \end{column}
+  \end{columns}
+
+  \textcolor{green!60!black}{\textbf{结果}}: 显著的性能提升
+\end{frame}
+
+\begin{frame}[fragile]{NEON 向量化}
+  \textbf{核心思想}: 对小矩阵变换进行手写展开
+  
+  \begin{itemize}
+    \item 针对 $G*g*G^T$, $B^T*d*B$, $A^T*m*A$ 三个变换
+    \item 利用 NEON 寄存器并行处理 4 个 float
+    \item 减少标量运算，避免流水线中断
+  \end{itemize}
+  
+  \begin{lstlisting}[style=C, basicstyle=\small]
+// 使用 NEON 并行加载和计算(节选)
+float32x4_t d0 = vld1q_f32(d + 0);
+float32x4_t tmp0 = vsubq_f32(d0, d2);
+float32x4_t v_col1 = vaddq_f32(t_col1, t_col2);
+vst1q_f32(v + 0, v_row0);
+  \end{lstlisting}
+
+  \textcolor{themeblue}{\textbf{效果}}: 配合其他优化，加速比从 22x 提升至 24x
+\end{frame}
+
+
+\begin{frame}{访存优化尝试}
+  \textbf{目标}: 优化 $M$ 矩阵的非连续读取
+
+  \begin{enumerate}
+    \item \textbf{数据打包}
+    \begin{itemize}
+      \item 将 $M$ 矩阵重组为小块
+      \item \alert{效果}: 打包开销 > 缓存收益
+    \end{itemize}
+    
+    \item \textbf{循环展开 + 预取}
+    \begin{itemize}
+      \item 手动展开内层循环
+      \item 使用 \texttt{\_\_builtin\_prefetch}
+      \item \alert{效果}: 编译器已自动优化
+    \end{itemize}
+    
+    \item \textbf{循环重排}
+    \begin{itemize}
+      \item 调整循环嵌套层数
+      \item \alert{效果}: 根本问题未解决
+    \end{itemize}
+  \end{enumerate}
+  
+  \textbf{结论}: 需要宏观的数据布局重排才能根本解决
+\end{frame}

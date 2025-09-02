@@ -1,0 +1,60 @@
+\subsection{HPCG for NVIDIA GPU}
+
+\begin{frame}{GPU 平台配置}
+  \textbf{硬件}: NVIDIA V100 (双卡)，sm\_70 架构
+  
+  \textbf{软件配置挑战}:
+  \begin{itemize}
+    \item 修改 \texttt{Make.CUDA\_X86}: sm\_80 $\to$ sm\_70
+    \item 配置 CUDA、MPI、NCCL 路径
+    \item Clang 编译需要 \texttt{-lcudart} 链接
+  \end{itemize}
+  
+  \textbf{运行环境}:
+  \begin{itemize}
+    \item 使用 \texttt{salloc} 申请 GPU 节点
+    \item 最优进程数: \texttt{-np 2} (每卡一个进程)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{优化尝试与结果}
+  \textbf{编译器对比}:
+  \begin{itemize}
+    \item \texttt{nvcc -O3 -Ofast}: 最佳性能
+    \item \texttt{clang++}: 性能下降 40\% (与预期相反)
+  \end{itemize}
+  
+  \textbf{问题规模影响}:
+  \begin{itemize}
+    \item $256^3$: 268.4 GFLOP/s (最优)
+    \item $128^3$: 236.2 GFLOP/s
+    \item $16^3$: 仅 2.47 GFLOP/s
+    \item $203^3$: 64.7 GFLOP/s (奇数规模性能差)
+  \end{itemize}
+  
+  \textbf{并行度影响}:
+  \begin{itemize}
+    \item \texttt{-np 1}: 138.0 GFLOP/s
+    \item \texttt{-np 2}: \textcolor{green!60!black}{268.4 GFLOP/s} (最优)
+    \item \texttt{-np 4}: 107.4 GFLOP/s (资源竞争)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{GPU 性能特点}
+  \textbf{最优配置}: $256^3$, nvcc, \texttt{-O3 -Ofast}, \texttt{-np 2}
+
+  \begin{itemize}
+    \item 性能: \textcolor{green!60!black}{268.4 GFLOP/s}
+    \item 比单卡提升 94\%
+    \item 问题规模对 GPU 性能影响显著
+  \end{itemize}
+  
+  \vspace{0.5cm}
+  \textbf{挑战与限制}:
+  \begin{itemize}
+    \item 稀疏矩阵库依赖 CUDA 生态
+    \item 奇数/质数规模的性能劣化
+    \item 内存限制约束最大问题规模
+    \item MPI 实现绑定 OpenMPI 接口
+  \end{itemize}
+\end{frame}
